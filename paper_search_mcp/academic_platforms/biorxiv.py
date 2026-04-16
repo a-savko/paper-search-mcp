@@ -2,6 +2,7 @@ from typing import List
 import requests
 import os
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from ..paper import Paper
 from .base import PaperSource
 from PyPDF2 import PdfReader
@@ -40,7 +41,7 @@ class BioRxivSearcher(PaperSource):
         while len(papers) < max_results:
             url = f"{self.BASE_URL}/{start_date}/{end_date}/{cursor}"
             if category:
-                url += f"?category={category}"
+                url += f"?category={quote(category, safe='')}"
             tries = 0
             while tries < self.max_retries:
                 try:
