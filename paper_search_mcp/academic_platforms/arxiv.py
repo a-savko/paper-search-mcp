@@ -1,6 +1,7 @@
 # paper_search_mcp/sources/arxiv.py
 from typing import List
 from datetime import datetime
+import threading
 import requests
 import feedparser
 import time
@@ -9,17 +10,30 @@ from ..utils import extract_doi
 from .base import PaperSource
 from PyPDF2 import PdfReader
 import os
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 class ArxivSearcher(PaperSource):
     """Searcher for arXiv papers"""
     BASE_URL = "http://export.arxiv.org/api/query"
+    _SESSION_HEADERS = {
+        'User-Agent': 'paper-search-mcp/1.0 (mailto:openags@example.com)',
+        'Accept': 'application/atom+xml, application/xml;q=0.9, */*;q=0.8',
+    }
 
     def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': 'paper-search-mcp/1.0 (mailto:openags@example.com)',
-            'Accept': 'application/atom+xml, application/xml;q=0.9, */*;q=0.8',
-        })
+        # Lock serialises concurrent requests so that the arXiv API never
+        # receives overlapping calls from this process (arXiv rate-limits
+        # aggressively and returns empty feeds when it does).
+        self._lock = threading.Lock()
+
+    def _make_session(self) -> requests.Session:
+        """Create a fresh, thread-local session for each request."""
+        session = requests.Session()
+        session.headers.update(self._SESSION_HEADERS)
+        return session
 
     def search(self, query: str, max_results: int = 10, sort_by: str = 'relevance', sort_order: str = 'descending') -> List[Paper]:
         params = {
@@ -28,24 +42,48 @@ class ArxivSearcher(PaperSource):
             'sortBy': sort_by,
             'sortOrder': sort_order,
         }
-        response = None
-        for attempt in range(3):
-            try:
-                response = self.session.get(self.BASE_URL, params=params, timeout=30)
-            except requests.RequestException:
-                time.sleep((attempt + 1) * 1.5)
-                continue
-            if response.status_code == 200:
-                break
-            if response.status_code in (429, 500, 502, 503, 504):
-                time.sleep((attempt + 1) * 1.5)
-                continue
-            break
+        feed = None
 
-        if response is None or response.status_code != 200:
+        # Serialise access – arXiv returns empty feeds when hit concurrently.
+        with self._lock:
+            for attempt in range(3):
+                response = None
+                session = self._make_session()
+                try:
+                    response = session.get(self.BASE_URL, params=params, timeout=30)
+                except requests.RequestException as exc:
+                    logger.warning("arXiv request failed (attempt %d): %s", attempt + 1, exc)
+                    time.sleep((attempt + 1) * 3)
+                    continue
+                finally:
+                    session.close()
+
+                if response.status_code in (429, 500, 502, 503, 504):
+                    logger.warning("arXiv returned %d (attempt %d), retrying…", response.status_code, attempt + 1)
+                    time.sleep((attempt + 1) * 3)
+                    continue
+                if response.status_code != 200:
+                    break
+
+                # arXiv sometimes returns HTTP 200 with an empty Atom feed
+                # (0 entries) as a soft rate-limit signal instead of 429/503.
+                # Detect this and retry with a longer backoff.
+                feed = feedparser.parse(response.content)
+                if feed.entries:
+                    break  # got results – no need to retry
+
+                # Genuine "no results" vs soft rate-limit: if the query is
+                # non-trivial we assume an empty feed is a rate-limit.
+                logger.info(
+                    "arXiv returned 200 but 0 entries (attempt %d), "
+                    "retrying with backoff (possible rate-limit)…",
+                    attempt + 1,
+                )
+                time.sleep((attempt + 1) * 3)
+
+        if feed is None or (response is not None and response.status_code != 200):
             return []
 
-        feed = feedparser.parse(response.content)
         papers = []
         for entry in feed.entries:
             try:
