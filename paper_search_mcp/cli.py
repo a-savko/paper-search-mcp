@@ -145,6 +145,13 @@ async def cmd_search(args: argparse.Namespace) -> int:
         extra = {}
         if src == "semantic" and args.year:
             extra["year"] = args.year
+        if src == "arxiv":
+            if args.sort_by:
+                extra["sort_by"] = args.sort_by
+            if args.sort_order:
+                extra["sort_order"] = args.sort_order
+        elif src == "pubmed" and args.sort_by:
+            extra["sort"] = args.sort_by
         tasks[src] = _async_search(searcher, args.query, args.max_results, **extra)
 
     names = list(tasks.keys())
@@ -240,6 +247,14 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Comma-separated sources or 'all' (default: all)")
     p_search.add_argument("-y", "--year", default=None,
                           help="Year filter for Semantic Scholar (e.g. '2020', '2018-2022')")
+    p_search.add_argument("--sort_by", default=None,
+                          help="Sort criterion. "
+                               "arXiv: 'relevance', 'submittedDate', 'lastUpdatedDate'. "
+                               "PubMed: 'relevance', 'pub_date'. "
+                               "(default: source-specific default)")
+    p_search.add_argument("--sort_order", default=None,
+                          help="Sort direction — 'ascending' or 'descending' "
+                               "(arXiv only, default: 'descending')")
 
     # download
     p_dl = sub.add_parser("download", help="Download a paper PDF")
